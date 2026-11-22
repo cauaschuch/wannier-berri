@@ -306,12 +306,29 @@ class SystemSOC(System_R):
 
 
         from ..fourier.rvectors import merge_Rvectors
-        rvectors_merged, rvectors_map_list = merge_Rvectors([self.system_up.rvec, self.system_down.rvec, self.rvec, self.rvec.get_reversed()])
+
+        # In the nonmagnetic nspin=1 case, the scalar SOC matrix
+        # uses the same Wannier basis for both spin channels.
+        if self.nspin == 1:
+            rvec_cross = self.system_up.rvec
+            dV_cross = self.system_up.get_R_mat("dV_soc")
+        else:
+            rvec_cross = self.rvec
+            dV_cross = self.get_R_mat("dV_soc")
+
+        assert rvec_cross is not None
+        assert dV_cross is not None
+
+        rvectors_merged, rvectors_map_list = merge_Rvectors([
+            self.system_up.rvec,
+            self.system_down.rvec,
+            rvec_cross,
+            rvec_cross.get_reversed()
+        ])
+
         shifts_red = np.zeros((self.num_wann, 3))
-        shifts_red[::2] = self.rvec.shifts_left_red
-        shifts_red[1::2] = self.rvec.shifts_right_red
-        rvectors_merged.shifts_left_red = shifts_red
-        rvectors_merged.shifts_right_red = shifts_red
+        shifts_red[::2] = rvec_cross.shifts_left_red
+        shifts_red[1::2] = rvec_cross.shifts_right_red
 
 
         wannames_up = self.system_up.wannier_names
@@ -357,8 +374,11 @@ class SystemSOC(System_R):
                 dVsoc = np.zeros((rvectors_merged.nRvec, 2, 2, self.num_wann // 2, self.num_wann // 2, 3), dtype=complex)
                 dVsoc[rvectors_map_list[0], 0, 0] = self.system_up.get_R_mat('dV_soc')
                 dVsoc[rvectors_map_list[1], 1, 1] = self.system_down.get_R_mat('dV_soc')
-                dVsoc[rvectors_map_list[2], 0, 1] = self.get_R_mat('dV_soc')
-                dVsoc[rvectors_map_list[3], 1, 0] = self.get_R_mat('dV_soc').conj().swapaxes(1, 2)
+                dVsoc[rvectors_map_list[2], 0, 1] = dV_cross
+                
+                dVsoc[rvectors_map_list[3], 1, 0] = (
+                    dV_cross.conj().swapaxes(1, 2)
+                )
                 for i in range(2):
                     for j in range(2):
                         matrix[:, i::2, j::2] += cached_einsum("rmnc...,c->rmn...", dVsoc[:, i, j, :, :, :], self.pauli_rotated[i, j, :]) * self.alpha_soc
