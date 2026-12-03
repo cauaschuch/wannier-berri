@@ -1,162 +1,119 @@
-# I need to transform Ham_R to Ham_K to build the 2Nx2N SC BdG Ham,
-#
-#
-#
-#
-#
-
-from functools import cached_property
-import os
-import warnings
+"""BdG system builder. The k-space assembly remains in the existing backend."""
 import numpy as np
 
-from ..symmetry.point_symmetry import PointGroup
-from ..symmetry.BdG_pairing import Pairing
-from ..utility import cached_einsum
+from ..symmetry.BdG_pairing import Pairing, normalize_channels
 from ..fourier.rvectors import Rvectors
-from ..w90files.soc import SOC
-
 from .system_R import System_R
 
 
 class System_BdG(System_R):
+    """Build the electron-block container used by the existing BdG backend.
 
+    gap : float or sequence of complex
+        Pairing amplitudes in eV, one per channel.
+    channel : None, list[int], or list[list[int]]
+        Spatial orbital indices, not spinor indices. None/[] pairs all.
+    soc : bool
+        Whether the input Hamiltonian includes SOC (legacy default True).
+    spinful : bool or None
+        Whether the input has explicit spin-interlaced degrees of freedom.
+        None preserves legacy behavior: spinful=soc. No automatic doubling.
+    pairing : None or {'constant','extended_s','harmonic','lattice'}
+        None selects constant unless irrep or l is given, then harmonic.
+    irrep : str or None
+        Mulliken label. None in a generated mode discovers all irreps.
+    l : int or sequence of int or None
+        Harmonic degrees. None searches 0 through l_max.
+    parity : None, 'even', 'odd', 'mixed'
+        Momentum parity filter in this intraorbital model.
+    basis_idx : int or None
+        Copy index within a selected irrep and sector.
+    eta : sequence of complex or None
+        Coefficients of the components of one copy. Default first component.
+    pairing_R, pairing_bonds : integer reduced real-space translations
+        Seeds for symmetry-completed lattice harmonics.
+    k_coordinates : 'reduced' or 'cartesian'
+        Coordinates of k passed to Pairing.calculate_Pairing_mat(k).
+        Cartesian k is in inverse Angstrom; reduced k includes 2*pi internally.
+    k_ref : float
+        Reference inverse Angstrom used to make continuum harmonics dimensionless.
+    symmetry_frame : ndarray or None
+        Columns are conventional orthonormal axes in input Cartesian frame.
+    class_map : dict or None
+        Optional explicit table label -> computed conjugacy class index mapping.
+    normalize_eta : bool
+        Normalize eta to unit Euclidean norm by default.
+    show_irreps, show_basis : bool
+        Print available irreps/generated basis coefficients.
+
+    Notes
+    -----
+    This class intentionally keeps the existing electron-only real-space Ham
+    storage and leaves the hole/pairing blocks to the downstream k-space code.
+    Neither arbitrary orbital sewing matrices nor nonsymmorphic gap symmetry
+    are implemented here. Scalar input assumes the reduced singlet Nambu block.
     """
-    A system that builds the BdG Hamiltonian based on the System_R
 
-    Parameters:
-    ----------
-    mu : float
-        the chemical potential of your system, suggested to use the Fermi energy level i.e 14.5943 (in eV units) 
-    gap : float | list[float]
-        the SC gap (or gaps if multiband) of your system, define as a float or a list, in eV, 
-        for Nb gap = 1.55e-3
-        for MgB2 gap = [6.8e-3,1.8e-3]
-    channel : list[bool]
-        by default, the list is empty and all the orbitals will be considered
-        for MgB2 for example, the user can specify []...
-        # I NEED TO think the easier way for the user to select the channels, from the position_num and orbital of the Wannierization
-    parity : str
-        use 'even'/'odd'/'mixed', the suggested irreps will appear if you dont have previous knowledge
-    irrep : str
-        ex: A1g, T2g, Eu, Au...., default is None (which means extended s-wave)
-        Notation of the irreps in Mulliken symbols
-    """
-
-    def __init__(self,
-                 system,
-                 silent=True,
-                 mu=0.0,
-                 parity='even',
-                 channel=[],#IT SHOULD HAVE SG AND IRREP FEATURES TO BUILD GAP HAM
-                 gap=5e-3, #if not none can build based in the vectors of the cell, i.e (),N_slab default
-                irrep=None,soc=True,only_intra=True,show_irreps=True
-                 ):
+    def __init__(self, system, silent=True, mu=0.0, parity=None,
+                 channel=None, gap=5e-3, irrep=None, soc=True,
+                 only_intra=True, show_irreps=True, *, spinful=None,
+                 pairing=None, l=None, l_max=3, basis_idx=None, eta=None,
+                 pairing_R=(1,0,0), pairing_bonds=None,
+                 k_coordinates='reduced', k_ref=1., symmetry_frame=None,
+                 class_map=None, normalize_eta=True, show_basis=False):
+        if not isinstance(system, System_R):
+            raise TypeError(f'system must be System_R, got {type(system)}')
+        if not only_intra:
+            raise NotImplementedError('Interorbital pairing is not supported yet')
+        if system.spacegroup is None:
+            raise ValueError('Define the normal-system space group first; for System_HR use set_spacegroup(sg)')
         self.needed_R_matrices = set()
         self.silent = silent
-        ham_ks=system.get_R_mat('Ham')
-
-        #print('Kohm-Sham Hamiltonian:',ham_ks.shape)
-
-        assert isinstance(system, System_R), f"system_up must be an instance of System_R, got {type(system)}"
         self.is_phonon = False
-        if channel==[]:
-            #irrep="Extended s-wave"
-            channel.append([i for i in range(system.num_wann)])
-            print('CHANNEL:',channel)
-        else:
-            print('CHANNEL:',channel)
-        #self.num_wann_scalar = 1*system.num_wann
-        self.num_wann = 2*system.num_wann
+        self.has_soc = bool(soc)
+        self.spinful = self.has_soc if spinful is None else bool(spinful)
+        if self.has_soc and not self.spinful:
+            raise ValueError('soc=True requires spinful=True')
+        normal_dim = int(system.num_wann)
+        if normal_dim < 1 or (self.spinful and normal_dim % 2):
+            raise ValueError('Invalid normal Hamiltonian dimension for selected spin basis')
+        pairing_dim = normal_dim // 2 if self.spinful else normal_dim
+        gap, channel, _ = normalize_channels(gap, channel, pairing_dim)
+        ham_ks = system.get_R_mat('Ham')
+        if ham_ks.ndim != 3 or ham_ks.shape[1:] != (normal_dim,normal_dim):
+            raise ValueError('Ham_R must have shape (nR, num_wann, num_wann)')
+        self.num_wann = 2 * normal_dim
         self.real_lattice = system.real_lattice
         self.periodic = system.periodic
-       # print(system.rvec.shifts_left_red.shape)
-        shifts_left_bdg = np.concatenate( [system.rvec.shifts_left_red] * 2, axis=0)
         self.rvec = Rvectors(
-        lattice=system.real_lattice,
-        iRvec=system.rvec.iRvec,
-        shifts_left_red=shifts_left_bdg#WANNIER CENTERS OF THE BdG HAMILTONIAN?
-    )
-        self.system_ee_rvec=system.rvec.copy()
-        self.has_soc = soc# HOW TO DEFINE
-        #self.wannier_centers_cart = np.zeros((self.num_wann, 3), dtype=float)
-        self._XX_R = dict()
-#        self.wannier_centers_cart[::2] = system.wannier_centers_cart
-#        self.wannier_centers_cart[1::2] =system.wannier_centers_cart
-#        self.pointgroup = PointGroup()
-        self.force_internal_terms_only = any(
-            [system.force_internal_terms_only])
-        #Ham is ([ham_ks,0],[0,0]) now
-        ham_2Nx2N = np.zeros((ham_ks.shape[0], self.num_wann, self.num_wann), dtype=complex)
-
-        ham_2Nx2N[:, :int(self.num_wann/2), :int(self.num_wann/2)] = ham_ks
-        #print('BdG Hamiltonian:',ham_2Nx2N.shape)
-        self.set_R_mat('Ham', ham_2Nx2N)
-        if system.spacegroup is None:
-            raise ValueError("You need to define space group previously in your normal system definition\nif it is a system_hr use system_HR.set_spacegroup(sg)")
-        else:
-            #print(f'SPACE GROUP DETECTED!\n Ref. Sg: {system.spacegroup.number_str}\nRef: Pg: {system.pointgroup.__str__()}')
-            self.spacegroup=system.spacegroup
-            self.pointgroup=system.pointgroup
-
-
-
-
-        if only_intra:
-            gap=gap if isinstance(gap, (list, tuple, np.ndarray)) else [gap]
-            pairing_dim=int(self.num_wann/4) if self.has_soc else int(self.num_wann/2)
-            all_orbitals = set(range(pairing_dim))
-            unassigned_orbitals = sorted(list(all_orbitals - set().union(*channel)))
-
-            if unassigned_orbitals:
-                gap.append(0.0)
-                channel.append(unassigned_orbitals)
-            print(gap,channel)
-        else:
-            raise ValueError("inter orbital pairing not supported yet")
-        self.BdG_params={
-            "gap": gap,
-            "mu": mu,
-            "parity": parity,
-            "channel": channel,
-            "spacegroup": self.spacegroup,
-            "spacegroup_idx":int(self.spacegroup.number_str.split(".")[0]),
-            "pointgroup": self.pointgroup,
-            "irrep":irrep,
-            "soc":self.has_soc,
-            "dimension":pairing_dim
-        }
-
-        self.Pairing=Pairing(self.BdG_params)
+            lattice=system.real_lattice,
+            iRvec=system.rvec.iRvec,
+            shifts_left_red=np.concatenate([system.rvec.shifts_left_red]*2,axis=0),
+        )
+        self.system_ee_rvec = system.rvec.copy()
+        self._XX_R = {}
+        self.force_internal_terms_only = system.force_internal_terms_only
+        ham_bdg_R = np.zeros((ham_ks.shape[0],self.num_wann,self.num_wann),complex)
+        ham_bdg_R[:,:normal_dim,:normal_dim] = ham_ks
+        self.set_R_mat('Ham',ham_bdg_R)
+        self.spacegroup = system.spacegroup
+        self.pointgroup = system.pointgroup
+        self.BdG_params = dict(
+            gap=gap, mu=mu, parity=parity, channel=channel,
+            spacegroup=self.spacegroup,
+            spacegroup_idx=int(self.spacegroup.number_str.split('.')[0]),
+            pointgroup=self.pointgroup, real_lattice=self.real_lattice,
+            irrep=irrep, soc=self.has_soc, spinful=self.spinful,
+            dimension=pairing_dim, pairing=pairing, l=l, l_max=l_max,
+            basis_idx=basis_idx, eta=eta, pairing_R=pairing_R,
+            pairing_bonds=pairing_bonds, k_coordinates=k_coordinates,
+            k_ref=k_ref, symmetry_frame=symmetry_frame, class_map=class_map,
+            normalize_eta=normalize_eta,
+        )
+        self.Pairing = Pairing(self.BdG_params)
         if show_irreps:
             self.Pairing.show_irreps()
+        if show_basis:
+            self.Pairing.show_basis()
 
-
-
-#        from ..symmetry.point_symmetry import PointGroup
-#
-#        pg_reference = PointGroup(spacegroup=self.spacegroup)
-#
-#        print("Existing PG size:", self.pointgroup.size)
-#        print("Reference PG size:", pg_reference.size)
-#
-#        same_pg = (
-#            self.pointgroup.size == pg_reference.size
-#            and all(
-#                sym in pg_reference.symmetries
-#                for sym in self.pointgroup.symmetries
-#            )
-#        )
-#
-#        print("Equivalent point groups:", same_pg)
-#
-#        symmetries = self.pointgroup.symmetries
-#
-#        unitary = [sym for sym in symmetries if not sym.TR]
-#        antiunitary = [sym for sym in symmetries if sym.TR]
-#
-#        print("Space group:", self.Pairing.spacegroup_idx)
-#        print("Point group:", self.Pairing.pointgroup_idx)
-#        print("Total operations:", len(symmetries))
-#        print("Unitary operations:", len(unitary))
-#        print("Antiunitary operations:", len(antiunitary))
+            

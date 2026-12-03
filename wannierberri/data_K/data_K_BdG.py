@@ -52,11 +52,17 @@ class Data_K_BdG(Data_K, System_R):
 
         HH_BdG[:, :self.nhalf, :self.nhalf] = ham_k - self.Pairing.mu*I
         HH_BdG[:, self.nhalf:, self.nhalf:] = -ham_minus_k.conj() + self.Pairing.mu*I
+        if self.k_list is not None and len(self.k_list) > 0:
+            kpoints = np.asarray(self.k_list)
+        else:
+            kpoints = self.dK
 
+        Delta = self.Pairing.calculate_Pairing_mat(kpoints)
+        #Delta = self.Pairing.calculate_Pairing_mat(self.dK)
         #pairing matrix ∆(k)
-        Delta=self.Pairing.calculate_Pairing_mat(self.dK)#kx,ky,kz
+        #Delta=self.Pairing.calculate_Pairing_mat(self.dK)#kx,ky,kz
         HH_BdG[:, :self.nhalf, self.nhalf:] = Delta
-        HH_BdG[:, self.nhalf:, :self.nhalf] = Delta.conj().T
+        HH_BdG[:, self.nhalf:, :self.nhalf] = Delta.conj().swapaxes(-1, -2)#Delta.conj().T
 
         return HH_BdG
 

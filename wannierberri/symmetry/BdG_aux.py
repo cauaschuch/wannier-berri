@@ -1,5 +1,3 @@
-import sympy as sp
-import numpy as np
 SG_in_PG_dict = {
     'C1': [1],
     'Ci': [2],
@@ -190,7 +188,7 @@ CHARACTER_TABLES = {
         "classes": ["E", "C3", "C3^2"],
         "irreps": {"A": [1, 1, 1], "E": [2, -1, -1]},
     },
-    "S6": {
+    "C3i": {
         "classes": ["E", "C3", "C3^2", "i", "S6^5", "S6"],
         "irreps": {
             "Ag": [1, 1, 1, 1, 1, 1],
@@ -402,3 +400,67 @@ CHARACTER_TABLES = {
         },
     },
 }
+# Conventional class representatives; x,y,z refer to the conventional
+# orthonormal crystallographic frame, not the primitive lattice vectors.
+import numpy as np
+
+
+def rotation(axis, angle):
+    u = np.asarray(axis, float)
+    u /= np.linalg.norm(u)
+    x, y, z = u
+    cross = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    return np.cos(angle)*np.eye(3) + (1-np.cos(angle))*np.outer(u,u) + np.sin(angle)*cross
+
+
+def class_representatives(pg):
+    """Reference operations in the exact column order of CHARACTER_TABLES."""
+    I = np.eye(3)
+    x, y, z = I
+    c2x, c2y, c2z = [rotation(a, np.pi) for a in I]
+    c3 = rotation(z, 2*np.pi/3)
+    c4 = rotation(z, np.pi/2)
+    c6 = rotation(z, np.pi/3)
+    c2d = rotation([1,1,0], np.pi)
+    c2h = rotation([np.sqrt(3)/2, .5, 0], np.pi)
+    c3c = rotation([1,1,1], 2*np.pi/3)
+    sh = -c2z
+    s4 = sh @ c4
+    s3 = sh @ c3
+    # For combined conjugate irreps, inverse-class labels are interchangeable
+    # as long as every character column is identical.
+    reps = {
+        'C1':[I], 'Ci':[I,-I], 'C2':[I,c2z], 'Cs':[I,sh],
+        'C2h':[I,c2z,-I,sh], 'D2':[I,c2z,c2y,c2x],
+        'C2v':[I,c2z,-c2y,-c2x],
+        'D2h':[I,c2z,c2y,c2x,-I,sh,-c2y,-c2x],
+        'C4':[I,c4,c2z,c4.T], 'S4':[I,s4,c2z,s4.T],
+        'C4h':[I,c4,c2z,c4.T,-I,-c4,sh,-c4.T],
+        'D4':[I,c4,c2z,c2x,c2d],
+        'C4v':[I,c4,c2z,-c2y,-c2d],
+        'D2d':[I,s4,c2z,c2x,-c2d],
+        'D4h':[I,c4,c2z,c2x,c2d,-I,-c4,sh,-c2x,-c2d],
+        'C3':[I,c3,c3.T], 'C3i':[I,c3,c3.T,-I,-c3,-c3.T],
+        'D3':[I,c3,c2x], 'C3v':[I,c3,-c2y],
+        'D3d':[I,c3,c2x,-I,-c3,-c2x],
+        'C6':[I,c6,c3,c2z,c3.T,c6.T],
+        'C3h':[I,c3,c3.T,sh,s3,s3.T],
+        'C6h':[I,c6,c3,c2z,c3.T,c6.T,-I,-c6,-c3,sh,-c3.T,-c6.T],
+        'D6':[I,c6,c3,c2z,c2x,c2h],
+        'C6v':[I,c6,c3,c2z,-c2h,-c2x],
+        'D3h':[I,c3,c2x,sh,s3,-c2y],
+        'D6h':[I,c6,c3,c2z,c2x,c2h,-I,-c6,-c3,sh,-c2x,-c2h],
+        'T':[I,c3c,c3c.T,c2z],
+        'Th':[I,c3c,c3c.T,c2z,-I,-c3c,-c3c.T,sh],
+        'O':[I,c3c,c2z,c4,c2d],
+        'Td':[I,c3c,c2z,s4,-c2d],
+        'Oh':[I,c3c,c2d,c4,c2z,-I,-c4,-c3c,sh,-c2d],
+    }
+    return np.array(reps[pg])
+
+
+def class_sizes(pg):
+    """Sizes are encoded by the optional numeric prefix in class labels."""
+    import re
+    return np.array([int(m.group()) if (m := re.match(r'\d+', s)) else 1
+                     for s in CHARACTER_TABLES[pg]['classes']])
