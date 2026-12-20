@@ -479,5 +479,28 @@ class SphericalHarmonics:
                         return sq(15 / (16 * pi)) * self.sin2theta * self.cosphi
                     case 'dyz':
                         return sq(15 / (16 * pi)) * self.sin2theta * self.sinphi
+                    # Orthonormal real l=3 harmonics, following the orbital
+                    # ordering and signs in Orbitals.orb_function_dic['f'].
+                    case 'fz3':
+                        return sq(7 / (16 * pi)) * (
+                            5 * self.costheta**3 - 3 * self.costheta)
+                    case 'fxz2':
+                        return sq(21 / (32 * pi)) * self.sintheta * (
+                            5 * self.costheta**2 - 1) * self.cosphi
+                    case 'fyz2':
+                        return sq(21 / (32 * pi)) * self.sintheta * (
+                            5 * self.costheta**2 - 1) * self.sinphi
+                    case 'fzx2-zy2':
+                        return sq(105 / (16 * pi)) * self.costheta * (
+                            self.sintheta**2) * self.cos2phi
+                    case 'fxyz':
+                        return sq(105 / (4 * pi)) * self.costheta * (
+                            self.sintheta**2) * self.cosphi * self.sinphi
+                    case 'fx3-3xy2':
+                        return sq(35 / (32 * pi)) * self.sintheta**3 * (
+                            self.cosphi**3 - 3 * self.cosphi * self.sinphi**2)
+                    case 'f3yx2-y3':
+                        return sq(35 / (32 * pi)) * self.sintheta**3 * (
+                            3 * self.cosphi**2 * self.sinphi - self.sinphi**3)
                     case _:
                         raise ValueError(f"orbital {orbital} not implemented")
